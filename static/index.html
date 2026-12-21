@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#26292d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AetherDeck">
+<title>AetherDeck</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/app.css?v=receptor8">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo"></span><b>Aether</b><span>Deck</span></div>
+  <button class="devpill" id="devpill" data-go="sys" title="SDR status"><span class="dot"></span><span id="devname">No SDR</span></button>
+  <div class="topstats" title="Pi temperature and load"><span id="t-temp">--°</span><span id="t-load">--</span></div>
+  <button class="runbtn" id="runbtn">Start</button>
+</header>
+<div id="conn" class="conn hidden">No connection to the Pi · reconnecting…</div>
+<div id="toasts"></div>
+
+<main>
+<!-- ============================ RADIO ============================ -->
+<section class="view active" id="v-radio">
+  <div class="display">
+    <div class="freqbar">
+      <div class="freq" id="freq" title="Tap a digit to pick the step · swipe up/down to change it"></div>
+      <button class="iconbtn" id="freq-edit" aria-label="Type a frequency" title="Type a frequency">
+        <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4"/></svg></button>
+    </div>
+    <div class="dispro">
+    <div class="statusline">
+      <span class="tag mode" id="mode-tag">WFM</span><span class="tag" id="bw-tag"></span>
+      <span class="tag sig" id="sig-tag" title="Is anyone transmitting?">quiet</span>
+      <span class="tag rec hidden" id="rec-tag">● REC</span>
+      <span class="tag scan hidden" id="scan-tag"></span>
+    </div>
+    <div class="meters">
+    <div class="meter" id="meter" title="Signal level in the channel · tap to set the squelch just above it">
+      <div class="mfill" id="mfill"></div><div class="msq" id="msq"></div>
+      <div class="mscale"><i>-130</i><i>-100</i><i>-70</i><i>-40</i><i>-10</i></div>
+      <span id="mval">-- dBFS</span>
+    </div>
+    <div class="meter" id="modmeter" title="Modulation: level of the audio you are hearing (turn sound on to see it)">
+      <span id="modval">sound off</span>
+    </div>
+    </div>
+    </div>
+  </div>
+
+  <div class="actrow">
+    <button class="huntbtn" id="hunt-btn" title="Shortcut: H"><span class="radar"><i></i></span><span id="hunt-lbl">Find people talking</span><span class="hcount hidden" id="hunt-count"></span></button>
+    <button class="autobtn" id="auto-btn" title="Identifies what you hear and decodes it on its own"><span class="aico">🔍</span><span id="auto-lbl">Auto</span></button>
+  </div>
+  <div class="infostrip hidden" id="infostrip">
+    <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <div class="itxt"><b id="info-main"></b><span id="info-sub"></span><span class="hstats" id="hunt-stats"></span></div>
+    <button class="mini ghost" id="hunt-save" title="Save this frequency to Memories">★</button>
+    <button class="mini" id="hunt-skip" title="Look for another conversation (shortcut: N)">Next ⏭</button>
+  </div>
+
+  <div class="scope" id="scope">
+    <canvas id="spec"></canvas>
+    <canvas id="wf"></canvas>
+    <div class="scope-tools">
+      <button id="zoomlbl" class="stool" title="Zoom">1×</button>
+      <button id="autorange" class="stool" title="Adjust levels automatically">Auto</button>
+      <button id="peakhold" class="stool" title="Peak hold">Peaks</button>
+    </div>
+    <div class="scope-hint" id="scope-hint">Tap a signal to listen · drag to move · pinch to zoom</div>
+    <div class="nodev" id="nodev">
+      <div class="plug"></div>
+      <h2>Plug in an SDR</h2>
+      <p>It is detected as soon as you plug it into the Pi (HackRF or RTL-SDR).</p>
+    </div>
+  </div>
+
+  <div class="tunerow">
+    <button class="tbtn seek" data-seek="-1" aria-label="Previous signal" title="Seek signal down">⏮</button>
+    <button class="tbtn" data-step="-1" aria-label="One step down">‹</button>
+    <div class="knob" id="knob" title="Swipe to tune"><div class="kticks" id="kticks"></div><span id="steplbl">100 kHz</span></div>
+    <button class="tbtn" data-step="1" aria-label="One step up">›</button>
+    <button class="tbtn seek" data-seek="1" aria-label="Next signal" title="Seek signal up">⏭</button>
+    <button class="audio" id="audiobtn" aria-label="Listen" title="Turn sound on / off on this device"><span class="spk"></span></button>
+  </div>
+
+  <nav class="dock" id="dock">
+    <button data-panel="hunt"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 12L19 6"/><circle cx="12" cy="12" r="4"/></svg>Hunt</button>
+    <button data-panel="mode" class="on"><svg viewBox="0 0 24 24"><path d="M3 12c2-6 4-6 6 0s4 6 6 0 4-6 6 0"/></svg>Sound</button>
+    <button data-panel="gain"><svg viewBox="0 0 24 24"><path d="M12 21V11M8 7a6 6 0 0 1 8 0M5 4a10 10 0 0 1 14 0M10 11h4"/></svg>Antenna</button>
+    <button data-panel="mem"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>Memories</button>
+    <button data-panel="rec"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>Record</button>
+    <button data-panel="adv"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Display</button>
+  </nav>
+  <div class="panels" id="panels">
+    <!-- BUSCAR GENTE -->
+    <div class="panel" id="p-hunt">
+      <h5>Bands to search</h5>
+      <div class="chips bands" id="hunt-bands"></div>
+      <p class="hint">Fewer bands = faster rounds. Places where people were heard get revisited more often. A higher sample rate (Display) covers more at once.</p>
+      <div class="sl"><label>Hold</label>
+        <select id="hunt-hold"><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option><option value="12">12 s</option><option value="20">20 s</option><option value="30">30 s</option></select></div>
+      <p class="hint">Seconds of silence before the conversation is considered over and the search goes on.</p>
+      <h5 class="row">Conversations found <button class="mini ghost" id="hunt-clear">Clear</button></h5>
+      <div class="hlog" id="hunt-log"></div>
+    </div>
+    <!-- SONIDO -->
+    <div class="panel on" id="p-mode">
+      <h5>Mode</h5>
+      <div class="modes" id="modes"></div>
+      <div class="sl"><label>Width</label><input type="range" id="bw" min="500" max="250000" step="100"><output id="bw-out"></output></div>
+      <h5>Noise reduction</h5>
+      <div class="sl"><label>Noise gate</label><input type="range" id="nsq" min="0" max="10" step="1"><output id="nsq-out"></output></div>
+      <p class="hint">Only lets audio through when there is a carrier (NFM). Lower it if noise gets through, raise it if it cuts weak voices.</p>
+      <div class="sl"><label>Squelch</label><input type="range" id="sq" min="-150" max="0" step="1"><output id="sq-out"></output></div>
+      <p class="hint">Mutes everything below that level (white line on the meter). Tap the meter to set it automatically.</p>
+      <label class="tog"><input type="checkbox" id="voicef"><span>Voice filter 300–3000 Hz <small>removes hiss and tones (NFM)</small></span></label>
+      <h5>Listening</h5>
+      <div class="sl"><label>Volume</label><input type="range" id="vol" min="0" max="200" step="1" value="80"><output id="vol-out"></output></div>
+      <div class="sl"><label>Step</label>
+        <select id="step">
+          <option value="1">1 Hz</option><option value="10">10 Hz</option><option value="100">100 Hz</option>
+          <option value="1000">1 kHz</option><option value="5000">5 kHz</option><option value="6250">6.25 kHz</option>
+          <option value="8330">8.33 kHz</option><option value="10000">10 kHz</option><option value="12500">12.5 kHz</option>
+          <option value="25000">25 kHz</option><option value="50000">50 kHz</option><option value="100000" selected>100 kHz</option>
+          <option value="200000">200 kHz</option><option value="1000000">1 MHz</option><option value="10000000">10 MHz</option>
+        </select></div>
+    </div>
+    <!-- ANTENA / GANANCIA -->
+    <div class="panel" id="p-gain">
+      <div class="phead"><span class="dim small" id="hwname"></span><label class="tog hidden" id="agc-wrap"><input type="checkbox" id="agc"><span>Automatic (AGC)</span></label></div>
+      <p class="hint">More gain = you hear weaker signals, but too much overloads the receiver (the spectrum fills with “ghosts”).</p>
+      <div id="gains"><p class="dim">Start the receiver to see the hardware controls.</p></div>
+    </div>
+    <!-- MEMORIAS -->
+    <div class="panel" id="p-mem">
+      <div class="scanbar">
+        <button class="scanbtn" id="scan-btn"><span class="sico"></span><span id="scan-lbl">Scan memories</span></button>
+        <button class="mini" id="scan-skip" disabled title="Skip to the next memory">Skip ⏭</button>
+        <label class="holdsel" title="Seconds it keeps listening after the transmission ends">Hold
+          <select id="scan-hold"><option value="0">0 s</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option><option value="15">15 s</option></select></label>
+      </div>
+      <div class="phead"><button class="mini" id="bm-add">+ Save current</button><button class="mini ghost" id="bm-edit">Edit</button></div>
+      <p class="hint" id="bm-hint">Tap a memory to go to it. The scan steps through your memories and stops when someone transmits.</p>
+      <div class="memlist" id="bookmarks"></div>
+    </div>
+    <!-- GRABAR -->
+    <div class="panel" id="p-rec">
+      <div class="recgrid">
+        <button class="bigbtn" id="rec-wav">● Record audio</button>
+        <button class="bigbtn" id="rec-iq">● Record IQ</button>
+      </div>
+      <div class="sl"><label>IQ length</label><select id="iq-secs"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></div>
+      <p class="hint" id="rec-status">Audio = what you hear (.wav). IQ = the raw signal (.cs8) for rtl_433, inspectrum, URH or GNU Radio.</p>
+    </div>
+    <!-- PANTALLA / AJUSTES -->
+    <div class="panel" id="p-adv">
+      <h5>Spectrum and waterfall</h5>
+      <div class="grid2">
+        <label>Sample rate<select id="sr"></select></label>
+        <label>Detail (FFT)<select id="fft"><option>256</option><option>512</option><option>1024</option><option>2048</option><option>4096</option></select></label>
+        <label>Top level (dB)<input type="number" id="ref" value="-20"></label>
+        <label>Range (dB)<input type="number" id="range" value="80"></label>
+        <label>Frames/s<input type="number" id="fps" min="1" max="40"></label>
+        <label>ppm correction<input type="number" id="ppm" step="0.1"></label>
+      </div>
+      <label class="tog"><input type="checkbox" id="dcblock"><span>Remove centre DC spike</span></label>
+      <div id="antennas"></div>
+      <h5>Device settings</h5>
+      <div id="devset" class="grid2"><p class="dim">—</p></div>
+      <p class="dim small" id="sr-tag"></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================ BARRIDO ============================ -->
+<section class="view" id="v-sweep">
+  <div class="swbar">
+    <button class="swrange" id="sw-edit"><b id="sw-lbl">88 – 108 MHz</b><span id="sw-st">stopped · tap to change the range</span></button>
+    <button class="swgo" id="sw-toggle">▶ Sweep</button>
+  </div>
+  <div class="chiprow" id="sweep-presets"></div>
+  <div class="scope" id="sscope"><canvas id="sspec"></canvas><canvas id="swf"></canvas>
+    <div class="scope-tools"><button id="sw-max" class="stool" title="Max hold">Peaks</button></div>
+    <div class="scope-hint">See whole bands at once · tap a signal to inspect it · “Peaks” keeps the maximums</div></div>
+  <div class="swcur" id="sw-cursor">
+    <div class="swinfo"><b id="swc-f">Tap a signal</b><span id="swc-db">on the spectrum or waterfall</span></div>
+    <button class="swbtn" id="swc-zoom" disabled>🔍 Zoom in</button>
+    <button class="swbtn primary" id="swc-go" disabled>🔊 Listen</button>
+  </div>
+  <dialog id="dlg-sweep">
+    <form method="dialog">
+      <h3>Sweep range</h3>
+      <div class="grid2">
+        <label>From (MHz)<input type="number" id="sw-a" inputmode="decimal" step="any"></label>
+        <label>To (MHz)<input type="number" id="sw-b" inputmode="decimal" step="any"></label>
+      </div>
+      <label class="inline">Resolution <select id="sw-bin">
+        <option value="5000">5 kHz</option><option value="10000">10 kHz</option><option value="25000">25 kHz</option>
+        <option value="50000">50 kHz</option><option value="100000">100 kHz</option><option value="250000">250 kHz</option>
+        <option value="500000">500 kHz</option><option value="1000000">1 MHz</option></select></label>
+      <div class="row gap end"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn primary">Sweep</button></div>
+    </form>
+  </dialog>
+</section>
+
+<!-- ============================ DECODIFICAR ============================ -->
+<section class="view" id="v-dec">
+  <p class="intro">Turns signals into text. The audio decoder works on whatever you have tuned in <b>Radio</b>; the sensor one takes over the SDR.</p>
+
+  <div class="card dec" id="card-mm">
+    <div class="dhead"><span class="dico">📟</span><div><h3>Data in the audio</h3><small>APRS · amateur packet · Morse · multimon-ng</small></div><span class="pill" id="mm-pill">stopped</span></div>
+    <p class="desc">Turns radio amateur data into text: APRS positions and messages, packet radio and Morse.</p>
+    <div class="chips" id="mm-decs"></div>
+    <div class="row gap">
+      <button class="btn primary" id="mm-start">▶ Decode</button><button class="btn" id="mm-stop">■ Stop</button>
+      <button class="chip" id="mm-aprs">Shortcut: APRS 144.800</button><button class="mini ghost" data-clear="decodes">Clear</button>
+    </div>
+    <label class="tog"><input type="checkbox" id="mm-tts"><span>🔊 Read messages aloud <small>APRS messages are spoken instead of only shown</small></span></label>
+    <pre id="mm-out" class="out" data-empty="Decoded data will show up here."></pre>
+  </div>
+
+  <div class="card dec" id="card-ism">
+    <div class="dhead"><span class="dico">🌡</span><div><h3>Wireless sensors</h3><small>ISM · rtl_433 · 200+ protocols</small></div><span class="badge" id="ism-count">0</span></div>
+    <p class="desc">Weather stations, thermometers, rain gauges and other home sensors… Takes over the SDR (stops the radio while it listens).</p>
+    <div class="chips"><button class="chip" data-ism="433.92M">433.92</button><button class="chip" data-ism="868.3M">868.3</button><button class="chip" data-ism="315M">315</button><button class="chip" data-ism="915M">915</button><button class="chip" data-ism="433.92M,868.3M">433 + 868</button></div>
+    <details class="more"><summary>Options</summary>
+      <div class="grid3">
+        <label>Frequencies<input id="ism-f" placeholder="433.92M,868.3M"></label>
+        <label>Sample rate<select id="ism-sr"><option value="250000">250k</option><option value="1000000">1M</option><option value="2000000">2M</option></select></label>
+        <label>Hop (s)<input type="number" id="ism-hop" value="30"></label>
+      </div>
+    </details>
+    <div class="row gap"><button class="btn primary" id="ism-start">▶ Listen for sensors</button><button class="btn" id="ism-stop">■ Stop</button><button class="mini ghost" data-clear="ism">Clear</button></div>
+  </div>
+  <div id="ism-list" class="events"></div>
+
+</section>
+
+<!-- ============================ ARCHIVOS ============================ -->
+<section class="view" id="v-files">
+  <div class="card">
+    <h3>Recordings <button class="mini ghost" id="files-refresh">↻ Refresh</button></h3>
+    <p class="dim small" id="files-disk"></p>
+  </div>
+  <div id="files" class="files"></div>
+  <pre id="analyze-out" class="out hidden"></pre>
+</section>
+
+<!-- ============================ TERMINAL ============================ -->
+<section class="view" id="v-term">
+  <div id="term"></div>
+  <div class="keybar" id="keybar">
+    <button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="ctrl" class="mod">Ctrl</button>
+    <button data-k="up">↑</button><button data-k="down">↓</button><button data-k="left">←</button><button data-k="right">→</button>
+    <button data-k="^c">^C</button><button data-k="|">|</button><button data-k="~">~</button><button data-k="/">/</button><button data-k="-">-</button>
+  </div>
+</section>
+
+<!-- ============================ SISTEMA ============================ -->
+<section class="view" id="v-sys">
+  <div class="stats" id="stats"></div>
+  <div class="card">
+    <h3>USB devices</h3>
+    <div id="usb"></div>
+  </div>
+  <div class="card">
+    <h3>Tools</h3>
+    <div class="chips">
+      <button class="chip" data-tool="hackrf_info">hackrf_info</button>
+      <button class="chip" data-tool="soapy_find">Find SDRs</button>
+      <button class="chip" data-tool="soapy_probe">Probe SDR</button>
+      <button class="chip" data-tool="lsusb">lsusb</button>
+      <button class="chip" data-tool="kernel_usb">Kernel USB</button>
+      <button class="chip" data-tool="versions">Versions</button>
+      <button class="chip warn" data-tool="hackrf_reset">Reset HackRF</button>
+    </div>
+    <pre id="tool-out" class="out hidden"></pre>
+  </div>
+  <div class="card">
+    <h3>Preferences</h3>
+    <label class="inline">Language <select id="lang"><option value="auto">Auto</option><option value="en">English</option><option value="es">Español</option></select></label>
+    <label class="tog"><input type="checkbox" id="autostart"><span>Start the receiver automatically when the panel opens or the SDR is plugged in</span></label>
+    <label class="inline">Stop when nobody is watching after <input type="number" id="idle" min="0" step="10"> s <span class="dim small">(0 = never; it keeps running while recording, decoding or sweeping)</span></label>
+  </div>
+  <div class="card">
+    <h3>Log <button class="mini ghost" data-clear="logs">Clear</button></h3>
+    <pre id="logs" class="out"></pre>
+  </div>
+  <p class="dim small center" id="about"></p>
+</section>
+</main>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="radio" class="on"><svg viewBox="0 0 24 24"><path d="M3 18 L6 10 L9 15 L12 4 L15 14 L18 9 L21 18"/></svg><span>Radio</span></button>
+  <button data-tab="sweep"><svg viewBox="0 0 24 24"><path d="M3 20h18M5 20V12M9 20V7M13 20v-9M17 20V5M21 20v-6"/></svg><span>Sweep</span></button>
+  <button data-tab="dec"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3"/></svg><span>Decode</span></button>
+  <button data-tab="files"><svg viewBox="0 0 24 24"><path d="M4 4h10l6 6v10H4z M14 4v6h6"/></svg><span>Files</span></button>
+  <button data-tab="term"><svg viewBox="0 0 24 24"><path d="M4 6l6 6-6 6M12 18h8"/></svg><span>Terminal</span></button>
+  <button data-tab="sys"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>System</span></button>
+</nav>
+
+<dialog id="dlg-freq">
+  <form method="dialog">
+    <h3>Go to a frequency</h3>
+    <div class="row gap"><input id="dlg-f" inputmode="decimal" autocomplete="off" placeholder="145.500"><select id="dlg-unit"><option value="1e6">MHz</option><option value="1e3">kHz</option><option value="1e9">GHz</option><option value="1">Hz</option></select></div>
+    <div class="row gap end"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn primary" id="dlg-ok">Tune</button></div>
+  </form>
+</dialog>
+
+<script src="/static/i18n.js?v=2"></script>
+<script src="/static/app.js?v=receptor8"></script>
+</body>
+</html>
