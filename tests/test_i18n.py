@@ -55,3 +55,15 @@ def test_page_texts_are_translated():
                        r"find|save|edit|sweep|listen|decode|sound|step|gain|width|volume|hold|peaks|next|skip|cancel|tune)\b", re.I)
     missing = sorted({x for x in p.texts if x not in es and words.search(x)})
     assert not missing, missing
+
+
+def test_bands_memories_and_programme_types_are_translated():
+    import rds
+    import sdrpanel as sp
+    es = spanish()
+    src = (STATIC / "app.js").read_text(encoding="utf-8")
+    keys = set(re.findall(r'\["([^"]+)", [\d.]+, [\d.]+, "', src))  # BAND_PLAN
+    assert len(keys) > 20
+    keys |= set(rds.PTY[1:]) | {b["name"] for b in sp.DEFAULT_BOOKMARKS}
+    same = {"ISM 433.92", "LoRa / ISM 868", "ADS-B 1090", "WiFi / BT 2.4 GHz"}
+    assert not sorted(k for k in keys if k not in es and k not in same)

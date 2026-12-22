@@ -11,8 +11,9 @@ const LS = {
 let ws, S = null, CAPS = null, JOB = null, DEVICES = [], SCAN = { on: false, cur: null, hit: false };
 let HUNT = { on: false, hit: false, info: "", cands: [], stats: {} }, AUTO = { on: false, what: null, detail: "" }, HLOG = [], SKEW = 0;
 const MODE_INFO = { WFM: "FM radio", NFM: "Walkie / repeater", AM: "AM radio", USB: "Upper SSB", LSB: "Lower SSB", RAW: "View only" };
+let RDS = null; // name and text of the FM station being heard
 let step = LS.get("step", 100000);
-const ui = { tab: LS.get("tab", "radio"), zoom: 1, peak: false, ref: LS.get("ref", -20), range: LS.get("range", 80), swMax: false };
+const ui = { tab: LS.get("tab", "radio"), zoom: 1, peak: false, ref: LS.get("ref", -20), range: LS.get("range", 80), swMax: false, bands: LS.get("bands", true) };
 
 /* ------------------------------------------------------------------ util */
 function fmtHz(f, short) {
@@ -62,7 +63,13 @@ class Scope {
     const dpr = Math.min(2, devicePixelRatio || 1);
     this.dpr = dpr;
     this.spec.width = Math.round(this.spec.clientWidth * dpr); this.spec.height = Math.round(this.spec.clientHeight * dpr);
-    const h = Math.round(this.wf.clientHeight); if (h && this.wf.height !== h) { this.wf.height = h; this.wfW = 0; }
+    const h = Math.round(this.wf.clientHeight);
+    if (h && this.wf.height !== h) { // changing the height erases the canvas: keep the history
+      let old = null;
+      if (this.wfW) { old = document.createElement("canvas"); old.width = this.wf.width; old.height = this.wf.height; old.getContext("2d").drawImage(this.wf, 0, 0); }
+      this.wf.height = h;
+      if (old) { this.wctx.fillStyle = "#000"; this.wctx.fillRect(0, 0, this.wf.width, h); this.wctx.drawImage(old, 0, 0); }
+    }
     this.dirty = true;
   }
   // ventana visible. shift = desplazamiento (en bins) entre lo que pide el usuario y lo que manda la Pi
@@ -172,6 +179,7 @@ class Scope {
     c.beginPath(); c.moveTo(0, plotH); for (let x = 0; x < W; x++) c.lineTo(x, pts[x]); c.lineTo(W, plotH); c.closePath(); c.fillStyle = g; c.fill();
     c.beginPath(); for (let x = 0; x < W; x++) x ? c.lineTo(x, pts[x]) : c.moveTo(x, pts[x]);
     c.shadowColor = "rgba(255,177,59,.6)"; c.shadowBlur = 6 * dpr; c.strokeStyle = "#ffc76e"; c.lineWidth = 1.3 * dpr; c.stroke(); c.shadowBlur = 0;
+    if (ui.bands) this.drawBands(c, v, W, plotH, dpr);
     if (this.peak) {
       c.beginPath();
       for (let x = 0; x < W; x++) { const i = v.i0 + Math.floor(x * n / W); const y = i < 0 || i >= N ? plotH : Math.max(0, Math.min(plotH, yOf(DBMIN + this.peak[i] * DBSTEP))); x ? c.lineTo(x, y) : c.moveTo(x, y); }
@@ -181,6 +189,20 @@ class Scope {
       const x = (this.cursor - v.lo) / v.span * W; c.strokeStyle = "#ece6d8"; c.setLineDash([4 * dpr, 4 * dpr]);
       c.beginPath(); c.moveTo(x, 0); c.lineTo(x, plotH); c.stroke(); c.setLineDash([]);
     }
+  }
+  drawBands(c, v, W, plotH, dpr) {
+    c.textAlign = "center";
+    for (const [name, a, b, kind] of BAND_PLAN) {
+      const x0 = Math.max(0, (a * 1e6 - v.lo) / v.span * W), x1 = Math.min(W, (b * 1e6 - v.lo) / v.span * W);
+      if (x1 <= 0 || x0 >= W || x1 - x0 < 2) continue;
+      c.fillStyle = BAND_COLOR[kind]; c.fillRect(x0, plotH - 3 * dpr, x1 - x0, 3 * dpr);
+      const label = t(name), w = c.measureText(label).width;
+      if (w + 12 * dpr > x1 - x0) continue;
+      const x = (x0 + x1) / 2;
+      c.fillStyle = "rgba(7,9,8,.72)"; c.fillRect(x - w / 2 - 4 * dpr, plotH - 18 * dpr, w + 8 * dpr, 14 * dpr);
+      c.fillStyle = BAND_COLOR[kind]; c.fillText(label, x, plotH - 16 * dpr);
+    }
+    c.textAlign = "left";
   }
   freqAt(clientX) {
     const r = this.spec.getBoundingClientRect(), v = this.view(); if (!v) return null;
@@ -202,6 +224,18 @@ class Scope {
 }
 function fmtAxis(f, st) { const d = st >= 1e6 ? 0 : st >= 1e5 ? 1 : st >= 1e4 ? 2 : st >= 1e3 ? 3 : 4; if (f >= 1e9) return (f / 1e9).toFixed(d + 3 > 6 ? 6 : d + 3).replace(/0+$/, "").replace(/\.$/, "") + "G"; return (f / 1e6).toFixed(d) + ""; }
 
+/* what each part of the spectrum is for (MHz, ITU Region 1). Only informative. */
+const BAND_COLOR = { bc: "#8fb8e8", ham: "#8be07a", ism: "#ffb13b", sci: "#d9a5e8" };
+const BAND_PLAN = [
+  ["Medium wave", .5265, 1.6065, "bc"], ["Amateur 160 m", 1.81, 2, "ham"], ["Amateur 80 m", 3.5, 3.8, "ham"], ["Shortwave 49 m", 5.9, 6.2, "bc"],
+  ["Amateur 40 m", 7, 7.2, "ham"], ["Shortwave 41 m", 7.2, 7.45, "bc"], ["Shortwave 31 m", 9.4, 9.9, "bc"], ["Amateur 30 m", 10.1, 10.15, "ham"],
+  ["Shortwave 25 m", 11.6, 12.1, "bc"], ["Shortwave 22 m", 13.57, 13.87, "bc"], ["Amateur 20 m", 14, 14.35, "ham"], ["Shortwave 19 m", 15.1, 15.8, "bc"],
+  ["Shortwave 16 m", 17.48, 17.9, "bc"], ["Amateur 17 m", 18.068, 18.168, "ham"], ["Amateur 15 m", 21, 21.45, "ham"], ["Shortwave 13 m", 21.45, 21.85, "bc"],
+  ["Amateur 12 m", 24.89, 24.99, "ham"], ["Amateur 10 m", 28, 29.7, "ham"], ["Amateur 6 m", 50, 52, "ham"], ["FM radio", 87.5, 108, "bc"],
+  ["Weather satellites", 137, 138, "sci"], ["Amateur 2 m", 144, 146, "ham"], ["DAB digital radio", 174, 240, "bc"], ["Amateur 70 cm", 430, 440, "ham"],
+  ["ISM 868", 863, 870, "ism"], ["ADS-B aircraft", 1089, 1091, "sci"], ["Amateur 23 cm", 1240, 1300, "ham"], ["Hydrogen line", 1420, 1421, "sci"],
+  ["WiFi / Bluetooth", 2400, 2483.5, "ism"], ["WiFi 5 GHz", 5150, 5875, "ism"]];
+
 const radio = new Scope($("#spec"), $("#wf"), {
   zoom: () => ui.zoom, center: () => S ? S.center : null, focus: () => S ? S.freq : 0, peak: () => ui.peak,
   marks: () => HUNT.on && !HUNT.hit ? HUNT.cands : null,
@@ -222,7 +256,11 @@ const audio = {
       this.el.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
     }
     this.el.play().catch(() => {}); this.ctx.resume(); this.on = true; this.next = 0;
-    if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: "AetherDeck", artist: S ? fmtHz(S.freq) + " " + S.mode : "" });
+    this.meta();
+  },
+  meta() { // what the phone shows on the lock screen
+    if (!("mediaSession" in navigator) || !this.on) return;
+    navigator.mediaSession.metadata = new MediaMetadata({ title: (RDS && RDS.ps) || "AetherDeck", artist: (RDS && RDS.rt) || (S ? fmtHz(S.freq) + " " + S.mode : "") });
   },
   disable() { this.on = false; if (this.el) this.el.pause(); if (this.ctx) this.ctx.suspend(); },
   setVol(v) { if (this.gain) this.gain.gain.value = (v / 100) ** 2 * 1.5; },
@@ -253,16 +291,20 @@ function connect() {
       case "meter": onMeter(m); break;
       case "toast": toast(m.text, m.level); break;
       case "log": addLog(tr(m.text)); break;
-      case "decode": addDecode(m.d); break;
+      case "decode": addDecode(m.d, true); break;
       case "ism": addIsm(m.d, true); break;
       case "sys": onSys(m); break;
+      case "rds": RDS = m.rds; renderRds(); break;
       case "scan": onScan(m); break;
       case "hunt": HUNT = { on: m.on, hit: m.hit, info: m.info, band: m.band, cands: m.cands || [], stats: m.stats || {} };
         if (S && !dragging) { S.freq = m.freq; S.center = m.center; S.mode = m.mode; radio.dirty = true; renderFreq(); renderMode(); }
         renderHunt(); break;
       case "hunt_log": HLOG = m.items || []; renderHuntLog(); break;
       case "ident": AUTO = { on: m.on, what: m.what, detail: m.detail }; renderHunt(); break;
-      case "history": HLOG = m.hunt_log || []; renderHuntLog(); m.ism.forEach(e => addIsm(e, false)); m.decodes.forEach(addDecode); m.logs.forEach(l => addLog(tr(l.text), l.ts)); break;
+      case "history": HLOG = m.hunt_log || []; renderHuntLog();
+        // it comes again after every reconnection: start from empty lists or everything would be repeated
+        clearIsm(); decQ.mm = []; $("#mm-out").textContent = ""; $("#logs").textContent = "";
+        m.ism.forEach(e => addIsm(e, false)); m.decodes.forEach(d => addDecode(d, false)); m.logs.forEach(l => addLog(tr(l.text), l.ts)); break;
     }
   };
 }
@@ -280,6 +322,7 @@ function onState(m) {
   if (S && (dragging || Date.now() - lastTouch < 400)) { m.s.freq = S.freq; m.s.center = S.center; }
   if (m.now) SKEW = m.now - Date.now() / 1000; // reloj de la Pi frente al de este dispositivo
   S = m.s; JOB = m.job; DEVICES = m.devices; if (m.caps !== undefined) CAPS = m.caps; if (m.scan) SCAN = m.scan;
+  if (JSON.stringify(m.rds) !== JSON.stringify(RDS)) { RDS = m.rds; renderRds(); }
   if (m.hunt) HUNT = { cands: [], stats: {}, ...m.hunt }; if (m.auto) AUTO = m.auto; renderHunt();
   if (!onState.once) { onState.once = true; buildStatic(m); }
   $$("#hunt-bands .chip").forEach(c => c.classList.toggle("on", (S.hunt_bands || []).includes(c.dataset.hb)));
@@ -297,6 +340,7 @@ function onState(m) {
   setIfIdle($("#nsq"), S.nsq); $("#nsq-out").textContent = nsqTxt(S.nsq); $("#voicef").checked = !!S.voicef;
   $("#dcblock").checked = S.dcblock; $("#autostart").checked = S.autostart; setIfIdle($("#idle"), S.idle_stop);
   const drv = dev ? dev.kind : "hackrf";
+  $$("#sweep-presets [data-hack]").forEach(c => c.classList.toggle("hidden", drv === "rtlsdr"));
   const rates = (m.rates[drv] || []); const srSel = $("#sr");
   if (srSel._drv !== drv) { srSel._drv = drv; srSel.innerHTML = rates.map(r => `<option value="${r}">${(r / 1e6).toFixed(3).replace(/\.?0+$/, "")} MS/s${r > m.demod_max ? " (" + t("spectrum only") + ")" : ""}</option>`).join(""); }
   setIfIdle(srSel, S.sr[drv]);
@@ -314,6 +358,11 @@ function onState(m) {
   setPill("#mm-pill", JOB && JOB.mm ? t("running") : null);
   $$("#mm-decs .chip").forEach(c => c.classList.toggle("on", S.mm.includes(c.dataset.d)));
 }
+function renderRds() {
+  const on = !!(RDS && (RDS.ps || RDS.rt)); $("#rds").classList.toggle("hidden", !on);
+  $("#rds-ps").textContent = on ? RDS.ps : ""; $("#rds-pty").textContent = on ? t(RDS.pty) : ""; $("#rds-rt").textContent = on ? RDS.rt : "";
+  audio.meta();
+}
 function setPill(sel, txt) { const p = $(sel); p.textContent = txt || t("stopped"); p.classList.toggle("on", !!txt); }
 function renderStatusTags() {
   if (!S) return;
@@ -321,7 +370,7 @@ function renderStatusTags() {
   $("#rec-tag").classList.toggle("hidden", !rec);
   const st = $("#scan-tag"); st.classList.toggle("hidden", !SCAN.on); st.classList.toggle("hit", !!SCAN.hit);
   const b = SCAN.cur != null && S.bookmarks[SCAN.cur];
-  st.textContent = SCAN.on ? (SCAN.hit ? "⏸ " : "⟳ ") + (b ? b.name : t("scan")) : "";
+  st.textContent = SCAN.on ? (SCAN.hit ? "⏸ " : "⟳ ") + (b ? tr(b.name) : t("scan")) : "";
 }
 function renderScan() {
   const on = !!SCAN.on, btn = $("#scan-btn");
@@ -416,9 +465,9 @@ function buildStatic(m) {
   const mhz = f => (f / 1e6).toFixed(f < 1e8 ? 2 : 1).replace(/\.0$/, "");
   $("#hunt-bands").innerHTML = (m.hunt_list || []).map(b => `<button class="chip" data-hb="${esc(b.name)}"><b>${esc(tr(b.name))}</b><small>${mhz(b.lo)}–${mhz(b.hi)} · ${b.mode}</small></button>`).join("");
 }
+function ago(s) { return s < 60 ? t("now") : s < 3600 ? t("{n} min ago", { n: Math.round(s / 60) }) : t("{n} h ago", { n: Math.round(s / 3600) }); }
 function renderHuntLog() {
   const el = $("#hunt-log"), now = Date.now() / 1000 + SKEW;
-  const ago = s => s < 60 ? t("now") : s < 3600 ? t("{n} min ago", { n: Math.round(s / 60) }) : t("{n} h ago", { n: Math.round(s / 3600) });
   el.innerHTML = HLOG.length ? HLOG.map((h, i) => {
     const live = HUNT.hit && i === 0 && !h.dur;
     return `<div class="hl${live ? " live" : ""}" data-hf="${h.f}"><div class="hf"><b>${(h.f / 1e6).toFixed(4)}</b><small>MHz · ${esc(h.mode)}</small></div>` +
@@ -530,7 +579,7 @@ function renderBookmarks() {
   el.innerHTML = S.bookmarks.length ? S.bookmarks.map((b, i) => {
     const cls = ["bm", Math.abs(b.freq - S.freq) < 1 ? "cur" : "", b.skip ? "skip" : "",
       SCAN.on && SCAN.cur === i ? (SCAN.hit ? "hit" : "scanning") : ""].filter(Boolean).join(" ");
-    return `<button class="${cls}" data-i="${i}" data-m="${b.mode}"><span class="nm">${esc(b.name)}</span>` +
+    return `<button class="${cls}" data-i="${i}" data-m="${b.mode}"><span class="nm">${esc(tr(b.name))}</span>` +
       `<small><b>${b.mode}</b> · ${fmtHz(b.freq, true)}</small>` +
       `<span class="acts"><span data-act="skip">${b.skip ? "✓ " + t("Include") : "⊘ " + t("Exclude")}</span><span class="del" data-act="del">✕ ${t("Delete")}</span></span></button>`;
   }).join("") : `<p class="dim small">${t("No memories yet. Tune something and press “+ Save current”.")}</p>`;
@@ -633,7 +682,7 @@ document.addEventListener("click", e => {
   if (tb.dataset.mode) { send({ cmd: "mode", value: tb.dataset.mode }); S.mode = tb.dataset.mode; renderMode(); return; }
   if (tb.dataset.step) return tune(S.freq + (+tb.dataset.step) * step);
   if (tb.dataset.tool) return runTool(tb.dataset.tool, tb);
-  if (tb.dataset.clear) { send({ cmd: "clear", what: tb.dataset.clear }); ({ ism: () => { $("#ism-list").innerHTML = ""; ismCount = 0; $("#ism-count").textContent = 0; }, decodes: () => $("#mm-out").textContent = "", logs: () => $("#logs").textContent = "" })[tb.dataset.clear](); return; }
+  if (tb.dataset.clear) { send({ cmd: "clear", what: tb.dataset.clear }); ({ ism: clearIsm, decodes: () => $("#mm-out").textContent = "", logs: () => $("#logs").textContent = "" })[tb.dataset.clear](); return; }
   if (tb.dataset.ism) { $("#ism-f").value = tb.dataset.ism; return; }
   if (tb.dataset.d) { tb.classList.toggle("on"); return; }
   if (tb.dataset.sw) { const [a, b, w] = tb.dataset.sw.split(":"); $("#sw-a").value = a; $("#sw-b").value = b; $("#sw-bin").value = w; return startSweep(); }
@@ -642,7 +691,7 @@ document.addEventListener("click", e => {
     if (bmEditing) {
       const act = e.target.closest("[data-act]"); if (!act) return;
       if (act.dataset.act === "skip") send({ cmd: "bookmarks", value: S.bookmarks.map((x, k) => k === i ? { ...x, skip: !x.skip } : x) });
-      else if (confirm(t("Delete “{name}”?", { name: b.name }))) send({ cmd: "bookmarks", value: S.bookmarks.filter((_, k) => k !== i) });
+      else if (confirm(t("Delete “{name}”?", { name: tr(b.name) }))) send({ cmd: "bookmarks", value: S.bookmarks.filter((_, k) => k !== i) });
       return;
     }
     S.freq = b.freq; S.mode = b.mode; renderFreq(); renderMode(); radio.dirty = true;
@@ -674,6 +723,8 @@ function nsqTxt(v) { return !v ? t("off") : (v <= 3 ? t("strong") : v >= 8 ? t("
 $("#nsq").oninput = e => { e.target._drag = true; $("#nsq-out").textContent = nsqTxt(+e.target.value); send({ cmd: "nsq", value: +e.target.value }); };
 $("#nsq").onchange = e => { e.target._drag = false; };
 $("#voicef").onchange = e => send({ cmd: "voicef", value: e.target.checked });
+$("#showbands").checked = ui.bands;
+$("#showbands").onchange = e => { ui.bands = e.target.checked; LS.set("bands", ui.bands); radio.dirty = sweep.dirty = true; };
 $("#autostart").onchange = e => send({ cmd: "autostart", value: e.target.checked });
 $("#idle").onchange = e => send({ cmd: "idle_stop", value: +e.target.value });
 $("#ref").onchange = e => { ui.ref = +e.target.value; LS.set("ref", ui.ref); radio.dirty = sweep.dirty = true; };
@@ -683,8 +734,26 @@ $("#peakhold").onclick = () => { ui.peak = !ui.peak; $("#peakhold").classList.to
 $("#rec-iq").onclick = () => send({ cmd: "rec_iq", on: !(JOB && JOB.iq), seconds: +$("#iq-secs").value });
 $("#rec-wav").onclick = () => send({ cmd: "rec_audio", on: !(JOB && JOB.wav) });
 $("#bm-add").onclick = () => {
-  const name = prompt(t("Memory name"), fmtHz(S.freq, true) + " " + S.mode); if (!name) return;
+  const name = prompt(t("Memory name"), RDS && RDS.ps ? RDS.ps : fmtHz(S.freq, true) + " " + S.mode); if (!name) return;
   send({ cmd: "bookmarks", value: [...S.bookmarks, { name, freq: S.freq, mode: S.mode, bw: S.bw[S.mode] || 0 }] });
+};
+$("#bm-export").onclick = () => {
+  const a = document.createElement("a"), url = URL.createObjectURL(new Blob([JSON.stringify({ aetherdeck: 1, memories: S.bookmarks }, null, 1)], { type: "application/json" }));
+  a.href = url; a.download = "aetherdeck-memories.json"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
+$("#bm-import").onclick = () => $("#bm-file").click();
+$("#bm-file").onchange = async e => {
+  const file = e.target.files[0]; e.target.value = ""; if (!file || !S) return;
+  let list; try { list = JSON.parse(await file.text()); list = Array.isArray(list) ? list : list.memories; } catch { list = null; }
+  if (!Array.isArray(list)) return toast("That file has no AetherDeck memories", "error");
+  const have = new Set(S.bookmarks.map(b => Math.round(b.freq))), add = [];
+  for (const b of list) {
+    const f = b && Number(b.freq); if (!(f > 0 && f < 7.3e9) || have.has(Math.round(f))) continue;
+    have.add(Math.round(f)); add.push({ name: String(b.name || fmtHz(f, true)), freq: f, mode: b.mode, bw: Number(b.bw) || 0, skip: !!b.skip });
+  }
+  const room = Math.max(0, 200 - S.bookmarks.length), n = Math.min(room, add.length);
+  if (n) send({ cmd: "bookmarks", value: [...S.bookmarks, ...add.slice(0, n)] });
+  toast(t("Memories added: {n}", { n }), n ? "ok" : "warn");
 };
 $("#scan-btn").onclick = () => send({ cmd: "scan", on: !SCAN.on });
 $("#scan-skip").onclick = () => send({ cmd: "scan_skip" });
@@ -697,9 +766,9 @@ $("#dlg-freq").addEventListener("close", () => {
 });
 
 // barrido
-const SWEEP_PRESETS = [["FM", "88:108:50000"], ["Airband", "108:137:25000"], ["VHF", "136:174:25000"], ["UHF", "400:470:25000"], ["ISM 433", "430:440:10000"],
-  ["ISM 868", "863:870:10000"], ["Mobile 700-960", "700:960:250000"], ["GSM/LTE 1.8G", "1710:1880:250000"], ["2.4 GHz", "2400:2500:250000"], ["5.8 GHz", "5650:5925:500000"], ["All 1-6000", "1:6000:1000000"]];
-$("#sweep-presets").innerHTML = SWEEP_PRESETS.map(([n, v]) => `<button class="chip" data-sw="${v}">${t(n)}</button>`).join("");
+const SWEEP_PRESETS = [["FM", "87:108:50000"], ["Shortwave", "3:30:10000", 1], ["Amateur 10 m", "28:30:5000"], ["Amateur 2 m", "144:146:5000"], ["DAB digital radio", "174:240:50000"], ["Amateur 70 cm", "430:440:10000"],
+  ["ISM 868", "863:870:10000"], ["Amateur 23 cm", "1240:1300:50000"], ["WiFi 2.4 GHz", "2400:2500:250000", 1], ["WiFi 5 GHz", "5150:5925:500000", 1], ["All 1-6000", "1:6000:1000000", 1]]; // 1 = HackRF only
+$("#sweep-presets").innerHTML = SWEEP_PRESETS.map(([n, v, hack]) => `<button class="chip"${hack ? " data-hack" : ""} data-sw="${v}">${t(n)}</button>`).join("");
 $("#sweep-presets").addEventListener("click", e => { const b = e.target.closest("[data-sw]"); if (b) $$("#sweep-presets .chip").forEach(c => c.classList.toggle("on", c === b)); });
 function startSweep() { sweep.peak = null; sweep.lv.init = false; sweep.cursor = null; swSel(null); send({ cmd: "sweep_start", start: +$("#sw-a").value, stop: +$("#sw-b").value, bin: +$("#sw-bin").value }); }
 $("#sw-toggle").onclick = () => (JOB && JOB.kind === "sweep") ? send({ cmd: "stop" }) : startSweep();
@@ -772,16 +841,31 @@ $("#mm-aprs").onclick = () => {
   if (!JOB || JOB.kind !== "rx") send({ cmd: "rx_start" });
   setTimeout(() => send({ cmd: "mm", on: true, decoders: ["AFSK1200"] }), 1500);
 };
-let ismCount = 0;
+// one card per sensor with its latest reading (sensors repeat the same data all the time)
+const SENSORS = new Map();
+function clearIsm() { SENSORS.clear(); $("#ism-list").innerHTML = ""; $("#ism-count").textContent = 0; }
+const ISM_UNIT = { temperature_C: ["Temperature", "°C"], temperature_F: ["Temperature", "°F"], humidity: ["Humidity", "%"], pressure_hPa: ["Pressure", "hPa"], wind_avg_km_h: ["Wind", "km/h"],
+  wind_avg_m_s: ["Wind", "m/s"], wind_max_km_h: ["Gusts", "km/h"], wind_max_m_s: ["Gusts", "m/s"], wind_dir_deg: ["Wind direction", "°"], rain_mm: ["Rain", "mm"], light_lux: ["Light", "lux"], channel: ["Channel", ""] };
 function addIsm(e, live) {
-  ismCount++; $("#ism-count").textContent = ismCount;
-  const skip = new Set(["time", "model", "id", "mic", "mod", "freq", "freq1", "freq2", "rssi", "snr", "noise", "protocol"]);
-  const kv = Object.entries(e).filter(([k]) => !skip.has(k)).map(([k, v]) => `<span><b>${esc(k)}</b> ${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("");
-  const d = document.createElement("div"); d.className = "ev";
-  d.innerHTML = `<div class="h">${esc(e.model || "?")}${e.id != null ? " #" + esc(e.id) : ""}<span>${esc((e.time || "").replace("T", " ").slice(5, 19))}${e.rssi != null ? " · " + (+e.rssi).toFixed(1) + " dB" : ""}</span></div><div class="kv">${kv}</div>`;
-  const list = $("#ism-list"); list.prepend(d); while (list.children.length > 150) list.lastChild.remove();
-  if (live && ui.tab !== "dec") toast(`📡 ${e.model || "Sensor"}${e.temperature_C != null ? " · " + e.temperature_C + "°C" : ""}`, "ok", 2000);
+  const skip = new Set(["time", "model", "id", "mic", "mod", "freq", "freq1", "freq2", "rssi", "snr", "noise", "protocol", "battery_ok"]);
+  const key = [e.model, e.id, e.channel].join("|"), when = Date.parse(e.time) / 1000;
+  let s = SENSORS.get(key); const fresh = !s;
+  if (fresh) {
+    s = { n: 0, el: document.createElement("div"), data: {} }; s.el.className = "ev"; SENSORS.set(key, s);
+    if (SENSORS.size > 150) { const [k, old] = SENSORS.entries().next().value; old.el.remove(); SENSORS.delete(k); }
+  }
+  // some sensors send temperature and wind in different messages: keep both
+  s.n++; s.at = live || !when ? Date.now() / 1000 + SKEW : when; Object.assign(s.data, e);
+  const kv = Object.entries(s.data).filter(([k]) => !skip.has(k)).map(([k, v]) => {
+    const u = ISM_UNIT[k]; return `<span><b>${esc(u ? t(u[0]) : k)}</b> ${esc(typeof v === "object" ? JSON.stringify(v) : v)}${u && u[1] ? " " + u[1] : ""}</span>`;
+  }).join("") + (s.data.battery_ok != null && +s.data.battery_ok < .2 ? `<span>🪫 ${t("low battery")}</span>` : "");
+  s.el.innerHTML = `<div class="h">${esc(e.model || "?")}${e.id != null ? " #" + esc(e.id) : ""}<span><i class="age"></i> · ${s.n}×${e.rssi != null ? " · " + (+e.rssi).toFixed(1) + " dB" : ""}</span></div><div class="kv">${kv}</div>`;
+  $(".age", s.el).textContent = ago(Date.now() / 1000 + SKEW - s.at);
+  if (fresh) $("#ism-list").prepend(s.el);
+  $("#ism-count").textContent = SENSORS.size;
+  if (live && fresh && ui.tab !== "dec") toast(`📡 ${e.model || "Sensor"}${e.temperature_C != null ? " · " + e.temperature_C + "°C" : ""}`, "ok", 2000);
 }
+setInterval(() => { if (ui.tab === "dec") for (const s of SENSORS.values()) $(".age", s.el).textContent = ago(Date.now() / 1000 + SKEW - s.at); }, 5000);
 const decQ = { mm: [] };
 // lee en voz alta los mensajes de datos (APRS): lo que no es voz se convierte en voz
 let ttsLast = "";
@@ -792,8 +876,8 @@ function speak(raw) {
   if (!txt || txt === ttsLast || speechSynthesis.pending) return; ttsLast = txt;
   const u = new SpeechSynthesisUtterance(txt); u.lang = SPEECH_LANG; u.rate = 1.05; speechSynthesis.speak(u);
 }
-function addDecode(d) {
-  speak(d.text);
+function addDecode(d, live) {
+  if (live) speak(d.text);
   decQ.mm.push(new Date(d.ts * 1000).toLocaleTimeString() + "  " + d.text);
   if (!addDecode.raf) addDecode.raf = requestAnimationFrame(() => {
     addDecode.raf = 0;

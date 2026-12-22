@@ -24,7 +24,7 @@ UNINSTALL=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tailscale) TAILSCALE=1 ;;
-    --port) PORT="$2"; shift ;;
+    --port) PORT="${2:-}"; [ $# -gt 1 ] && shift ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help) sed -n '2,12p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -58,7 +58,7 @@ if [ "$UNINSTALL" = 1 ]; then
   $SUDO rm -f "/etc/systemd/system/$SERVICE.service"
   $SUDO systemctl daemon-reload
   $SUDO rm -rf "$PREFIX"
-  echo "Done. If you used --tailscale, run: sudo tailscale serve reset"
+  echo "Done. If you used --tailscale, unpublish it with: sudo tailscale serve --https=443 off"
   exit 0
 fi
 
@@ -95,7 +95,7 @@ fi
 say "Copying the program to $PREFIX"
 $SUDO mkdir -p "$PREFIX" "$DATA"
 $SUDO rm -rf "$PREFIX/static"
-$SUDO cp "$SRC/sdrpanel.py" "$PREFIX/"
+$SUDO cp "$SRC/sdrpanel.py" "$SRC/rds.py" "$PREFIX/"
 $SUDO rm -f "$PREFIX/dect.py"  # left over from older versions
 $SUDO cp -r "$SRC/static" "$PREFIX/static"
 $SUDO chown -R "$RUN_USER" "$DATA"

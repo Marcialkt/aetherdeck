@@ -12,7 +12,7 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="icon" href="/static/icon-180.png">
-<link rel="stylesheet" href="/static/app.css?v=receptor8">
+<link rel="stylesheet" href="/static/app.css?v=240">
 </head>
 <body>
 <header class="top">
@@ -32,6 +32,9 @@
       <div class="freq" id="freq" title="Tap a digit to pick the step · swipe up/down to change it"></div>
       <button class="iconbtn" id="freq-edit" aria-label="Type a frequency" title="Type a frequency">
         <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4"/></svg></button>
+    </div>
+    <div class="rds hidden" id="rds" title="Station name and text sent by the FM station (RDS)">
+      <b id="rds-ps"></b><small id="rds-pty"></small><span id="rds-rt"></span>
     </div>
     <div class="dispro">
     <div class="statusline">
@@ -145,7 +148,9 @@
         <label class="holdsel" title="Seconds it keeps listening after the transmission ends">Hold
           <select id="scan-hold"><option value="0">0 s</option><option value="1">1 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option><option value="8">8 s</option><option value="15">15 s</option></select></label>
       </div>
-      <div class="phead"><button class="mini" id="bm-add">+ Save current</button><button class="mini ghost" id="bm-edit">Edit</button></div>
+      <div class="phead"><button class="mini" id="bm-add">+ Save current</button><button class="mini ghost" id="bm-edit">Edit</button>
+        <button class="mini ghost" id="bm-export" title="Save a copy of your memories to a file">Export</button><button class="mini ghost" id="bm-import" title="Add the memories of a file">Import</button>
+        <input type="file" id="bm-file" accept=".json,application/json" hidden></div>
       <p class="hint" id="bm-hint">Tap a memory to go to it. The scan steps through your memories and stops when someone transmits.</p>
       <div class="memlist" id="bookmarks"></div>
     </div>
@@ -170,6 +175,7 @@
         <label>ppm correction<input type="number" id="ppm" step="0.1"></label>
       </div>
       <label class="tog"><input type="checkbox" id="dcblock"><span>Remove centre DC spike</span></label>
+      <label class="tog"><input type="checkbox" id="showbands"><span>Show band names on the spectrum <small>ITU Region 1 (Europe, Africa)</small></span></label>
       <div id="antennas"></div>
       <h5>Device settings</h5>
       <div id="devset" class="grid2"><p class="dim">—</p></div>
@@ -214,7 +220,7 @@
   <p class="intro">Turns signals into text. The audio decoder works on whatever you have tuned in <b>Radio</b>; the sensor one takes over the SDR.</p>
 
   <div class="card dec" id="card-mm">
-    <div class="dhead"><span class="dico">📟</span><div><h3>Data in the audio</h3><small>APRS · amateur packet · Morse · multimon-ng</small></div><span class="pill" id="mm-pill">stopped</span></div>
+    <div class="dhead"><span class="dico">📡</span><div><h3>Data in the audio</h3><small>APRS · amateur packet · Morse · multimon-ng</small></div><span class="pill" id="mm-pill">stopped</span></div>
     <p class="desc">Turns radio amateur data into text: APRS positions and messages, packet radio and Morse.</p>
     <div class="chips" id="mm-decs"></div>
     <div class="row gap">
@@ -313,7 +319,7 @@
   </form>
 </dialog>
 
-<script src="/static/i18n.js?v=2"></script>
-<script src="/static/app.js?v=receptor8"></script>
+<script src="/static/i18n.js?v=240"></script>
+<script src="/static/app.js?v=240"></script>
 </body>
 </html>

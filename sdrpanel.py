@@ -34,6 +34,8 @@ from aiohttp import web, WSMsgType
 import scipy.fft as _sfft
 from scipy.signal import upfirdn as _upfirdn, lfilter as _lfilter, butter as _butter, sosfilt as _sosfilt, sosfilt_zi as _sosfilt_zi
 
+import rds
+
 BASE = Path(__file__).resolve().parent
 STATIC = BASE / "static"
 DATA = Path(os.environ.get("SDR_DATA_DIR") or BASE)  # settings.json + recordings/
@@ -42,11 +44,13 @@ SETTINGS_FILE = DATA / "settings.json"
 HOST = os.environ.get("SDR_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SDR_PORT", "8091"))
 NOAUTH = os.environ.get("SDR_DEV_NOAUTH") == "1"
+# extra host names accepted when the login check is off (SDR_DEV_NOAUTH=1)
+HOSTS = {x.strip().lower() for x in os.environ.get("SDR_HOSTS", "").split(",") if x.strip()}
 LOOPBACK = HOST in ("127.0.0.1", "::1", "localhost")
 # the web terminal is a real shell: off with SDR_TERMINAL=0, and always off when there is
 # no login check and the panel listens on the network
 TERMINAL = os.environ.get("SDR_TERMINAL", "1") != "0" and not (NOAUTH and not LOOPBACK)
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 
 DBMIN, DBMAX = -160.0, 20.0  # rango fijo del cuantizado uint8 de espectro
 STARTED = time.time()
@@ -210,18 +214,24 @@ HUNT_MEAS = 0.20  # s midiendo cada ventana (antes ~0.7 s + 0.23 s de espera fij
 HUNT_CHECK = 0.75  # s de audio para la primera comprobacion (antes 1.3 s x 2)
 
 DEFAULT_BOOKMARKS = [
-    {"name": "Radio FM", "freq": 100_000_000, "mode": "WFM", "bw": 180000},
-    {"name": "Radioaficion 2 m", "freq": 145_500_000, "mode": "NFM", "bw": 12500},
-    {"name": "APRS Europa", "freq": 144_800_000, "mode": "NFM", "bw": 12500},
-    {"name": "Satelites NOAA (137)", "freq": 137_100_000, "mode": "WFM", "bw": 40000},
-    {"name": "Radioaficion 70 cm", "freq": 433_500_000, "mode": "NFM", "bw": 12500},
+    {"name": "FM radio", "freq": 100_000_000, "mode": "WFM", "bw": 180000},
+    {"name": "Amateur 2 m", "freq": 145_500_000, "mode": "NFM", "bw": 12500},
+    {"name": "APRS Europe", "freq": 144_800_000, "mode": "NFM", "bw": 12500},
+    {"name": "Amateur 70 cm", "freq": 433_500_000, "mode": "NFM", "bw": 12500},
+    {"name": "Amateur 40 m (LSB)", "freq": 7_100_000, "mode": "LSB", "bw": 2800},
+    {"name": "Meteor-M weather satellites", "freq": 137_900_000, "mode": "RAW", "bw": 120000},
     {"name": "ISM 433.92", "freq": 433_920_000, "mode": "AM", "bw": 20000},
     {"name": "LoRa / ISM 868", "freq": 868_100_000, "mode": "RAW", "bw": 125000},
     {"name": "ADS-B 1090", "freq": 1_090_000_000, "mode": "RAW", "bw": 2000000},
-    {"name": "Hidrogeno 1420", "freq": 1_420_405_750, "mode": "RAW", "bw": 100000},
-    {"name": "Onda corta 40 m (LSB)", "freq": 7_100_000, "mode": "LSB", "bw": 2800},
+    {"name": "Hydrogen line 1420", "freq": 1_420_405_750, "mode": "RAW", "bw": 100000},
     {"name": "WiFi / BT 2.4 GHz", "freq": 2_440_000_000, "mode": "RAW", "bw": 2000000},
 ]
+# names the default memories had up to 2.3.1 (Spanish in every language)
+OLD_MEMORY_NAMES = {
+    "Radio FM": "FM radio", "Radioaficion 2 m": "Amateur 2 m", "APRS Europa": "APRS Europe",
+    "Radioaficion 70 cm": "Amateur 70 cm", "Hidrogeno 1420": "Hydrogen line 1420",
+    "Onda corta 40 m (LSB)": "Amateur 40 m (LSB)",
+}
 
 DEFAULTS = {
     "freq": 100_000_000.0, "center": 100_000_000.0, "mode": "WFM",
@@ -290,6 +300,7 @@ class _R:
 class FakeSDR:
     """Imita la API de SoapySDR con señales sinteticas (SDR_DEMO=1) para probar sin hardware."""
     SIGS = [(100.0e6, "wfm"), (99.7e6, "cw"), (100.35e6, "am"), (100.25e6, "nfm")]
+    _fm = {}  # sample rate -> loop of the FM station (music, pilot tone and RDS)
 
     def __init__(self):
         self.fs, self.fc, self.gain, self.t0, self.n = 1.024e6, 100e6, 20.0, None, 0
@@ -314,6 +325,19 @@ class FakeSDR:
     def deactivateStream(self, *a): pass
     def closeStream(self, *a): pass
 
+    def station(self):
+        """~1.7 s of an FM station at 0 Hz that can be repeated without a jump."""
+        if self.fs not in self._fm:
+            data = rds.baseband(rds.encode_groups("AETHER", "Demo station with synthetic signals"), self.fs)
+            P = len(data)
+            t = np.arange(P) / self.fs
+            tone = lambda f: np.sin(2 * np.pi * round(f * P / self.fs) * self.fs / P * t)
+            beat = 0.55 + 0.45 * tone(2.4)
+            music = (tone(262) + tone(330) + tone(392) + 0.5 * tone(1047) * beat + 0.3 * tone(2093)) * beat / 3.8
+            mpx = 0.75 * music + 0.09 * tone(19000) + 0.05 * data
+            self._fm[self.fs] = (0.05 * np.exp(2j * np.pi * 75000 * np.cumsum(mpx - mpx.mean()) / self.fs)).astype(np.complex64)
+        return self._fm[self.fs]
+
     def readStream(self, st, bufs, n, timeoutUs=0):
         due = self.t0 + (self.n + n) / self.fs
         dt = due - time.time()
@@ -330,8 +354,7 @@ class FakeSDR:
                 if abs(off) > self.fs / 2:
                     continue
                 if kind == "wfm":
-                    ph = 2 * np.pi * off * t + 60 * np.sin(2 * np.pi * 1000 * t) + (15000 / 440) * np.sin(2 * np.pi * 440 * t)
-                    x += 0.05 * np.exp(1j * ph)
+                    continue  # its loop is longer: added below
                 elif kind == "nfm":
                     ph = 2 * np.pi * off * t + (3000 / 800) * np.sin(2 * np.pi * 800 * t)
                     x += 0.01 * np.exp(1j * ph) * (np.sin(2 * np.pi * 4 * t) > -0.5)
@@ -343,7 +366,12 @@ class FakeSDR:
         P = len(self._loop)
         i = self.n % P
         idx = (i + np.arange(n)) % P if i + n > P else slice(i, i + n)
-        bufs[0][:n] = self._loop[idx] * np.float32(10 ** ((self.gain - 20) / 20))
+        x = self._loop[idx].copy()
+        for f, kind in self.SIGS:
+            if kind == "wfm" and abs(f - self.fc) < self.fs / 2:
+                k = self.n + np.arange(n)
+                x += self.station()[k % len(self.station())] * np.exp(2j * np.pi * ((f - self.fc) / self.fs * k % 1))
+        bufs[0][:n] = x * np.float32(10 ** ((self.gain - 20) / 20))
         self.n += n
 
         class Ret:
@@ -395,6 +423,8 @@ class Settings:
                "Aviación": "Airband"}
         bands = [old.get(n, n) for n in self.data.get("hunt_bands") or []]
         self.data["hunt_bands"] = [n for n in bands if n in HUNT_NAMES] or DEFAULTS["hunt_bands"]
+        for b in self.data["bookmarks"]:
+            b["name"] = OLD_MEMORY_NAMES.get(b.get("name"), b.get("name", ""))
         self.dirty = False
 
     def __getitem__(self, k):
@@ -467,6 +497,8 @@ class DSP:
         self.nm = 0.0
         self.voice_sos = _butter(4, [300, 3000], btype="bandpass", fs=self.ar, output="sos")
         self.voice_zi = _sosfilt_zi(self.voice_sos) * 0
+        self.rds = rds.RdsDecoder(self.fs1)
+        self.rds_new = False  # the station name or text changed
         self.configure("WFM", 180000)
 
     def configure(self, mode, bw):
@@ -536,6 +568,8 @@ class DSP:
             z = y1 * np.conj(np.concatenate(([self.prev1], y1[:-1])))
             self.prev1 = y1[-1]
             fm = np.angle(z).astype(np.float32) * np.float32(self.fs1 / (2 * np.pi * 75000))
+            if self.rds.feed(fm):
+                self.rds_new = True
             a = self._deemph(self.st2(fm)) * 0.8
         else:
             y = self.st2(y1)
@@ -576,6 +610,7 @@ class Receiver(threading.Thread):
         self.mgr, self.dev = mgr, dev
         self.stop_ev = threading.Event()
         self.lock = threading.Lock()
+        self.rec_lock = threading.RLock()  # recordings and multimon: started and stopped from another thread
         self.pending = {}
         self.error = None
         self.overflows = 0
@@ -586,6 +621,7 @@ class Receiver(threading.Thread):
         self.mm = None      # dict(proc, pos, prev)
         self.dc = 0j
         self.nsq_until = 0.0
+        self.rds_key = None                          # (frequency, mode) the RDS data belongs to
         self.blocks = 0                              # bloques demodulados (para el barrido)
         self.acts = collections.deque(maxlen=200)    # (bloque, hay actividad)
         self.nblk = 0                                # bloques leidos del SDR
@@ -613,23 +649,26 @@ class Receiver(threading.Thread):
         self.stop_ev.set()
 
     def status(self):
+        iq, wav = self.iq, self.wav  # the receiver thread can finish a recording at any moment
         return {"fs": self.fs, "ar": self.ar, "demod": self.ar is not None,
-                "iq": ({"path": self.iq["path"].name, "until": self.iq["until"], "bytes": self.iq["bytes"]}
-                       if self.iq else None),
-                "wav": {"path": self.wav["path"].name, "frames": self.wav["frames"]} if self.wav else None,
+                "iq": {"path": iq["path"].name, "until": iq["until"], "bytes": iq["bytes"]} if iq else None,
+                "wav": {"path": wav["path"].name, "frames": wav["frames"]} if wav else None,
                 "mm": bool(self.mm),
                 "overflows": self.overflows}
 
     def start_iq(self, seconds):
         S = self.mgr.st
         path = REC / f"iq_{fmt_hz(S['center'])}_{int(self.fs)}sps_{time.strftime('%Y%m%d-%H%M%S')}.cs8"
+        self.stop_iq()  # one at a time (another phone may have started one)
         f = open(path, "wb", buffering=1 << 20)
         self.iq = {"file": f, "path": path, "until": time.time() + float(seconds), "bytes": 0}
 
     def stop_iq(self):
-        if self.iq:
+        with self.rec_lock:
             iq, self.iq = self.iq, None
-            iq["file"].close()
+            if iq:
+                iq["file"].close()
+        if iq:
             self.mgr.thread_event("toast", f"IQ saved: {iq['path'].name} ({iq['bytes'] / 1e6:.1f} MB)")
 
     def start_wav(self):
@@ -637,6 +676,7 @@ class Receiver(threading.Thread):
             raise RuntimeError("No audio at this sample rate")
         S = self.mgr.st
         path = REC / f"audio_{fmt_hz(S['freq'])}_{S['mode']}_{time.strftime('%Y%m%d-%H%M%S')}.wav"
+        self.stop_wav()
         w = wave.open(str(path), "wb")
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -644,9 +684,11 @@ class Receiver(threading.Thread):
         self.wav = {"w": w, "path": path, "frames": 0}
 
     def stop_wav(self):
-        if self.wav:
+        with self.rec_lock:
             wv, self.wav = self.wav, None
-            wv["w"].close()
+            if wv:
+                wv["w"].close()
+        if wv:
             self.mgr.thread_event("toast", f"Audio saved: {wv['path'].name}")
 
     def start_mm(self, decoders):
@@ -667,19 +709,23 @@ class Receiver(threading.Thread):
                 line = raw.decode("utf-8", "replace").strip()
                 if line:
                     self.mgr.thread_event("decode", {"src": "multimon", "text": line, "ts": time.time()})
+            proc.wait()  # leaves no zombie process behind
         threading.Thread(target=reader, daemon=True).start()
 
     def stop_mm(self):
-        if self.mm:
+        with self.rec_lock:
             mm, self.mm = self.mm, None
+        if mm:
+            mm["proc"].terminate()  # first: if it is stuck, closing its input could block
             try:
                 mm["proc"].stdin.close()
             except Exception:
                 pass
-            mm["proc"].terminate()
 
     def _feed_mm(self, a):
         mm = self.mm
+        if not mm:
+            return
         ratio = self.ar / 22050.0
         x = np.concatenate(([mm["prev"]], a))
         n = int((len(a) - mm["pos"]) / ratio) + 1
@@ -691,7 +737,10 @@ class Receiver(threading.Thread):
             try:
                 mm["proc"].stdin.write((np.clip(out, -1, 1) * 32767).astype("<i2").tobytes())
             except (BrokenPipeError, OSError):
-                self.mm = None
+                if self.mm is mm:
+                    self.mm = None
+            except ValueError:  # closed from the other thread
+                return
         mm["prev"] = float(a[-1])
 
     # -- hilo
@@ -837,10 +886,14 @@ class Receiver(threading.Thread):
                 S = self.mgr.st
                 if self.iq:
                     v = np.clip(buf.view(np.float32) * 127, -127, 127).astype(np.int8)
-                    self.iq["file"].write(v.tobytes())
-                    self.iq["bytes"] += v.nbytes
-                    if time.time() >= self.iq["until"]:
+                    with self.rec_lock:
+                        iq = self.iq
+                        if iq:
+                            iq["file"].write(v.tobytes())
+                            iq["bytes"] += v.nbytes
+                    if iq and time.time() >= iq["until"]:
                         self.stop_iq()
+                        self.mgr.thread_event("refresh", None)  # the button must stop showing "Stop IQ"
                 x = buf
                 if S["dcblock"]:
                     self.dc += 0.2 * (complex(buf[: min(N, 65536)].mean()) - self.dc)
@@ -858,6 +911,9 @@ class Receiver(threading.Thread):
                         self.mgr.thread_frame(struct.pack("<B3xfd", 1, fs, float(S["center"])) + q.tobytes())
                 if dsp and dsp.mode != "RAW" and S["mode"] != "RAW":
                     a, pdb = dsp.demod(x)
+                    if dsp.rds_new:
+                        dsp.rds_new = False
+                        self.mgr.thread_event("rds", dsp.rds.info())
                     opened = pdb >= float(S["squelch"])
                     lvl = int(S["nsq"] or 0)
                     nfm = dsp.mode == "NFM"
@@ -882,18 +938,20 @@ class Receiver(threading.Thread):
                     pcm = (a * 32767).astype("<i2")
                     if opened and self.mgr.audio_wanted and not self.mute:
                         self.mgr.thread_frame(struct.pack("<B3xf", 2, dsp.ar) + pcm.tobytes(), audio=True)
-                    if self.wav:
-                        self.wav["w"].writeframesraw(pcm.tobytes())
-                        self.wav["frames"] += len(pcm)
+                    with self.rec_lock:
+                        if self.wav:
+                            self.wav["w"].writeframesraw(pcm.tobytes())
+                            self.wav["frames"] += len(pcm)
                     if self.mm:
                         self._feed_mm(a)
                 if now - last_meter >= 0.2:
                     last_meter = now
+                    iq, wav = self.iq, self.wav
                     self.mgr.thread_event("meter", {"db": round(pdb, 1), "ovf": self.overflows,
                                                     "nm": round(dsp.nm, 2) if dsp and dsp.nm is not None else None,
                                                     "act": bool(self.acts and self.acts[-1][1]),
-                                                    "iq": self.iq["bytes"] if self.iq else None,
-                                                    "wav": self.wav["frames"] if self.wav else None})
+                                                    "iq": iq["bytes"] if iq else None,
+                                                    "wav": wav["frames"] if wav else None})
         finally:
             try:
                 if stream is not None:
@@ -929,6 +987,14 @@ class Receiver(threading.Thread):
         if not p:
             return
         try:
+            if dsp:
+                # another station: forget the RDS name (dragging repeats the same frequency many times)
+                key = (round((p.get("center") or self.tuned_c) + p.get("offset", dsp.offset)), self.mgr.st["mode"])
+                if key != self.rds_key:
+                    self.rds_key = key
+                    dsp.rds.reset()
+                    dsp.rds_new = False
+                    self.mgr.thread_event("rds", None)
             if "center" in p:
                 sdr.setFrequency(RX, 0, float(p["center"]))
                 self.tuned_c = float(p["center"])
@@ -1069,19 +1135,7 @@ class SweepJob(ProcJob):
         if now - self.last_emit < 0.08:
             return
         self.last_emit = now
-        acc = self.acc
-        valid = acc[~np.isnan(acc)]
-        if not len(valid):
-            return
-        a = np.where(np.isnan(acc), valid.min(), acc)
-        P = 2048
-        if len(a) > P:
-            k = int(math.ceil(len(a) / P))
-            a = np.pad(a, (0, k * (len(a) // k + 1) - len(a)), constant_values=a.min())
-            a = a.reshape(-1, k).max(1)
-        q = np.clip((a - DBMIN) * (255.0 / (DBMAX - DBMIN)), 0, 255).astype(np.uint8)
-        span = self.stop_hz - self.start_hz
-        self.mgr.thread_frame(struct.pack("<B3xfd", 3, span, self.start_hz + span / 2) + q.tobytes())
+        emit_sweep(self.mgr, self.acc, self.start_hz, self.start_hz + len(self.acc) * self.binw, 3)
 
 
 def emit_sweep(mgr, acc, start_hz, stop_hz, typ):
@@ -1093,7 +1147,9 @@ def emit_sweep(mgr, acc, start_hz, stop_hz, typ):
     P = 2048
     if len(a) > P:
         k = int(math.ceil(len(a) / P))
-        a = np.pad(a, (0, (-len(a)) % k), constant_values=a.min()).reshape(-1, k).max(1)
+        extra = (-len(a)) % k
+        stop_hz += (stop_hz - start_hz) * extra / len(a)  # the padding also takes up room on the axis
+        a = np.pad(a, (0, extra), constant_values=a.min()).reshape(-1, k).max(1)
     q = np.clip((a - DBMIN) * (255.0 / (DBMAX - DBMIN)), 0, 255).astype(np.uint8)
     span = stop_hz - start_hz
     mgr.thread_frame(struct.pack("<B3xfd", typ, span, start_hz + span / 2) + q.tobytes())
@@ -1128,8 +1184,11 @@ class FastSweep(threading.Thread):
             self.mgr.thread_event("job_ended", {"job": self, "error": self.error})
 
     def _run(self):
-        from SoapySDR import SOAPY_SDR_RX as RX, SOAPY_SDR_CF32
         S, drv = self.mgr.st, self.dev["kind"]
+        if drv == "demo":  # demo mode works without SoapySDR installed
+            RX, SOAPY_SDR_CF32 = 0, None
+        else:
+            from SoapySDR import SOAPY_SDR_RX as RX, SOAPY_SDR_CF32
         p = self.params
         a_hz, b_hz, w = float(p["start"]) * 1e6, float(p["stop"]) * 1e6, float(p["bin"])
         sdr = Receiver._open(self)
@@ -1294,6 +1353,8 @@ class Manager:
         self.devices, self.usb_all = scan_usb()
         self.job = None
         self.caps = None
+        self.rds = None       # station name and text of the FM station being heard
+        self.job_lock = asyncio.Lock()
         self.ism = collections.deque(maxlen=300)
         self.decodes = collections.deque(maxlen=300)
         self.logs = collections.deque(maxlen=300)
@@ -1345,7 +1406,13 @@ class Manager:
         self.broadcast({"t": "toast", "text": text, "level": level})
 
     def on_event(self, kind, data):
-        if kind == "caps":
+        if kind == "rds":
+            if data != self.rds:
+                self.rds = data
+                self.broadcast({"t": "rds", "rds": data})
+        elif kind == "refresh":
+            self.broadcast(self.state())
+        elif kind == "caps":
             self.caps = data
             self.broadcast({"t": "caps", "caps": data})
             self.broadcast(self.state())
@@ -1371,7 +1438,7 @@ class Manager:
             if self.job is job:
                 self.job = None
                 if job.kind == "rx":
-                    self.caps = None
+                    self.caps = self.rds = None
             if data["error"]:
                 self.toast(data["error"], "error")
                 self.logs.append({"ts": time.time(), "text": "ERROR: " + data["error"]})
@@ -1394,7 +1461,7 @@ class Manager:
             "s": {k: S[k] for k in ("freq", "center", "mode", "bw", "sr", "gains", "agc", "devset", "ppm",
                                     "squelch", "fft", "fps", "dcblock", "nsq", "voicef", "bookmarks", "sweep", "ism", "mm",
                                     "autostart", "idle_stop", "scan_hold", "hunt_bands", "hunt_hold")},
-            "scan": self.scan, "hunt": self.hunt, "auto": self.auto,
+            "rds": self.rds, "scan": self.scan, "hunt": self.hunt, "auto": self.auto,
             "hunt_list": [{"name": b[0], "lo": b[1], "hi": b[2], "mode": b[3]} for b in HUNT_BANDS],
             "modes": MODES, "rates": SAMPLE_RATES, "mm_decoders": MM_DECODERS,
             "demod_max": DEMOD_MAX_SR,
@@ -1402,6 +1469,10 @@ class Manager:
 
     # ---- trabajos
     async def stop_job(self):
+        async with self.job_lock:
+            await self._stop_job()
+
+    async def _stop_job(self):
         job = self.job
         if not job:
             return
@@ -1409,17 +1480,18 @@ class Manager:
         job.stop()
         await asyncio.get_running_loop().run_in_executor(None, job.join, 8)
         if job.kind == "rx":
-            self.caps = None
+            self.caps = self.rds = None
         await asyncio.sleep(0.3)  # deja que el USB se libere
 
     async def start_job(self, cls, params=None):
         dev = self.device()
         if not dev:
             raise RuntimeError("No supported SDR is connected")
-        await self.stop_job()
-        job = cls(self, dev) if cls is Receiver else cls(self, dev, params or {})
-        self.job = job
-        job.start()
+        async with self.job_lock:  # two phones pressing Start at once must not open the SDR twice
+            await self._stop_job()
+            job = cls(self, dev) if cls is Receiver else cls(self, dev, params or {})
+            self.job = job
+            job.start()
         self.broadcast(self.state())
         return job
 
@@ -1753,7 +1825,7 @@ class Manager:
     async def _hunt_check(self, rx, band, f):
         """0.75 s de audio. Devuelve 'voice', 'no' o None (no se pudo medir)."""
         self.set_freq(f)
-        self.hunt["info"] = f"Comprobando {f / 1e6:.4f} MHz · {band[0]}"
+        self.hunt["info"] = f"Checking {f / 1e6:.4f} MHz · {band[0]}"
         self.broadcast(self.hunt_msg())
         b0 = rx.nblk + 1
         per = max(1, rx.dsp_block or rx.fs / 40) / rx.fs
@@ -1767,13 +1839,6 @@ class Manager:
             if res["verdict"] != "maybe":
                 break
         self.hunt_stats["checks"] += 1
-        if (BASE / "hunt_dump").exists():  # depuracion: guarda el audio comprobado para calibrar
-            a, _, _ = self.recent_audio(rx, b0 + 1, 1.35)
-            d = Path("/tmp/hunt")
-            d.mkdir(exist_ok=True)
-            with wave.open(str(d / f"{f / 1e6:.4f}_{int(time.time())}_{res['verdict']}.wav"), "wb") as w:
-                w.setnchannels(1), w.setsampwidth(2), w.setframerate(int(round(rx.ar)))
-                w.writeframes((np.clip(a, -1, 1) * 32767).astype("<i2").tobytes())
         log.info("buscador %s %.4f MHz: %s", band[0], f / 1e6, res)
         verdict = res["verdict"]
         if verdict == "maybe":  # 1.35 s y sigue fallando un rasgo: si la portadora es firme, se escucha
@@ -1918,7 +1983,7 @@ class Manager:
     def auto_start(self):
         if self.auto["on"]:
             return
-        self.auto.update(on=True, what=None, detail="Analizando…")
+        self.auto.update(on=True, what=None, detail="Analysing…")
         self.auto_mm_last = 0.0
         self.auto_task = asyncio.ensure_future(self.auto_run())
         self.broadcast(self.state())
@@ -2284,19 +2349,35 @@ TOOLS = {
 }
 
 
+def host_ok(host):
+    """Without a login check, only accept addresses of this machine: a malicious web page can point its
+    own domain at 127.0.0.1 (DNS rebinding) and would otherwise reach the panel and its terminal."""
+    try:
+        name = urlparse("//" + host).hostname
+    except ValueError:
+        return False
+    return name in ("127.0.0.1", "localhost", "::1") or name in HOSTS
+
+
 @web.middleware
 async def guard(request, handler):
+    if NOAUTH and LOOPBACK and not host_ok(request.host):
+        return web.Response(status=403, text="Unknown host name (see SDR_HOSTS in the README)")
     if not NOAUTH:
         login = request.headers.get("Tailscale-User-Login", "")
         if not MGR.allowed and time.time() - getattr(MGR, "_owner_try", 0) > 60:
             MGR._owner_try = time.time()  # Tailscale may have logged in after we started
             MGR.allowed = await asyncio.get_running_loop().run_in_executor(None, owner_logins)
-        if not login or (MGR.allowed and login not in MGR.allowed):
+        if not MGR.allowed:  # never let everybody in because the owner could not be read
+            return web.Response(status=403, text="Could not read the owner of the tailnet. Is Tailscale running? "
+                                                 "You can also set SDR_ALLOWED (see the README).")
+        if login not in MGR.allowed:
             return web.Response(status=403, text="Only the tailnet owner.")
-        if request.method not in ("GET", "HEAD") or request.headers.get("Upgrade", "").lower() == "websocket":
-            origin = request.headers.get("Origin")
-            if origin and urlparse(origin).netloc != request.host:
-                return web.Response(status=403, text="Origin not allowed")
+    # other web sites must not send orders to the panel from your browser (with or without login)
+    if request.method not in ("GET", "HEAD") or request.headers.get("Upgrade", "").lower() == "websocket":
+        origin = request.headers.get("Origin")
+        if origin and urlparse(origin).netloc.lower() != request.host.lower():
+            return web.Response(status=403, text="Origin not allowed")
     resp = await handler(request)
     if isinstance(resp, web.StreamResponse) and not isinstance(resp, web.WebSocketResponse):
         resp.headers.setdefault("Cache-Control", "no-cache")
@@ -2405,11 +2486,14 @@ async def term_handler(request):
 
 async def api_files(request):
     out = []
-    for p in sorted(REC.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if p.is_file() and not p.name.startswith("."):
-            s = p.stat()
-            out.append({"name": p.name, "size": s.st_size, "mtime": s.st_mtime})
-    return web.json_response(out)
+    for p in REC.iterdir():
+        try:
+            if p.is_file() and not p.name.startswith("."):
+                s = p.stat()
+                out.append({"name": p.name, "size": s.st_size, "mtime": s.st_mtime})
+        except FileNotFoundError:  # deleted meanwhile
+            pass
+    return web.json_response(sorted(out, key=lambda f: f["mtime"], reverse=True))
 
 
 async def api_file_get(request):
@@ -2422,7 +2506,8 @@ async def api_file_get(request):
 
 async def api_file_delete(request):
     p = safe_name(request.match_info["name"])
-    if MGR.rx() and MGR.rx().iq and MGR.rx().iq["path"] == p:
+    rx = MGR.rx()
+    if rx and any(r and r["path"] == p for r in (rx.iq, rx.wav)):
         raise web.HTTPConflict(text="Recording in progress")
     p.unlink(missing_ok=True)
     return web.json_response({"ok": True})
@@ -2440,7 +2525,7 @@ async def api_file_analyze(request):
         out, _ = await asyncio.wait_for(proc.communicate(), 120)
     except asyncio.TimeoutError:
         proc.kill()
-        out = b"(tiempo agotado)"
+        out = b"(timed out)"
     return web.json_response({"output": out.decode("utf-8", "replace")[-20000:]})
 
 
@@ -2459,9 +2544,9 @@ async def api_tool(request):
         text = out.decode("utf-8", "replace")
     except asyncio.TimeoutError:
         proc.kill()
-        text = "(tiempo agotado)"
+        text = "(timed out)"
     except FileNotFoundError as e:
-        text = f"No encontrado: {e}"
+        text = f"Missing program: {e.filename or args[0]}"
     return web.json_response({"output": text[-30000:]})
 
 
@@ -2502,9 +2587,10 @@ TASKS = web.AppKey("tasks", list) if hasattr(web, "AppKey") else "tasks"
 
 async def on_startup(app):
     MGR.loop = asyncio.get_running_loop()
+    MGR.job_lock = asyncio.Lock()
     app[TASKS] = [asyncio.create_task(MGR.usb_watch()), asyncio.create_task(MGR.housekeeping())]
     log.info("AetherDeck %s on http://%s:%d  (owners: %s)", VERSION, HOST, PORT,
-             ", ".join(MGR.allowed) or ("NO AUTH" if NOAUTH else "anyone on the tailnet"))
+             ", ".join(MGR.allowed) or ("NO AUTH" if NOAUTH else "unknown: nobody gets in yet"))
     if NOAUTH and not LOOPBACK:
         log.warning("SDR_DEV_NOAUTH=1 on %s: anyone on your network can use the panel (terminal disabled)", HOST)
 

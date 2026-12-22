@@ -20,13 +20,15 @@ The interface is in **English** and **Spanish**. It follows your browser languag
 
 - **Live receiver**: spectrum + waterfall, WFM / NFM / AM / USB / LSB audio streamed to the browser.
   Tap a signal to tune, drag to move, pinch to zoom.
+- **RDS**: shows the name, the text and the programme type that FM stations send, also on the phone's lock screen.
 - **"Find people talking"**: hops through the 2 m and 70 cm amateur bands and stops on channels where it hears *voice*, not data or noise.
 - **Auto mode**: tells you what you are hearing (analog voice, data, carrier, tone) and decodes APRS and amateur packet.
-- **Decoders**: rtl_433 (weather stations and home sensors) and multimon-ng for amateur radio data
+- **Band names on the spectrum**: broadcast, amateur and ISM bands are marked (ITU Region 1; can be switched off).
+- **Decoders**: rtl_433 (weather stations and home sensors, one card per sensor with its latest reading) and multimon-ng for amateur radio data
   (APRS, packet, Morse). It does not decode digital voice, pagers or private systems.
 - **Wideband sweep**: `hackrf_sweep` on HackRF, a fast hopping sweep on RTL-SDR.
 - **Recording**: audio (.wav) and raw IQ (.cs8) with a file manager in the browser.
-- **Memories and memory scan**, hot-plug detection of the dongle, Pi temperature and load,
+- **Memories and memory scan** (export and import them as a file), hot-plug detection of the dongle, Pi temperature and load,
   and a **web terminal** to the Pi.
 - Works as a home-screen app (PWA) on Android and iPhone.
 
@@ -83,6 +85,7 @@ Environment variables for the service (`sudo systemctl edit aetherdeck`):
 | `SDR_ALLOWED` | tailnet owner | Comma-separated Tailscale logins allowed in |
 | `SDR_TERMINAL` | `1` | `0` disables the web terminal |
 | `SDR_DEV_NOAUTH` | | `1` disables the login check (development only) |
+| `SDR_HOSTS` | | Extra host names accepted when the login check is off (by default only `localhost` / `127.0.0.1`) |
 | `SDR_DEMO` | | `1` adds a fake SDR with synthetic signals, no hardware needed |
 
 ## Try it without hardware
@@ -101,13 +104,15 @@ One Python process (`sdrpanel.py`, aiohttp):
 
 - A receiver thread reads IQ samples with SoapySDR, computes the FFT for the spectrum and demodulates the
   selected channel (`DSP` class: frequency shift, two decimating FIR stages, FM/AM/SSB detectors).
+- `rds.py` decodes the 57 kHz RDS subcarrier of FM stations in pure numpy.
 - Spectrum and audio go to the browser as small binary WebSocket frames; settings and events as JSON.
 - Sweeps and rtl_433 run as separate processes that take the SDR exclusively.
 - The browser side is plain HTML/CSS/JS in `static/`, no build step.
 
 Security model: the server binds to localhost; `tailscale serve` adds HTTPS and the
-`Tailscale-User-Login` header, which the server checks against the tailnet owner. Cross-site
-requests are rejected by an Origin check.
+`Tailscale-User-Login` header, which the server checks against the tailnet owner (if the owner cannot be
+read, nobody gets in). Cross-site requests are rejected by an Origin check, with or without login, and
+without login only local host names are accepted.
 
 ## Development
 
@@ -116,7 +121,9 @@ pip install pytest numpy scipy aiohttp
 python -m pytest -q
 ```
 
-The tests run without any SDR: they check the demodulators with synthetic signals, the file API, the login check and a full demo receiver session over WebSocket.
+The tests run without any SDR: they check the demodulators and the RDS decoder with synthetic signals, the file API, the login check and a full demo receiver session over WebSocket.
+
+Changes of each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Legal
 
